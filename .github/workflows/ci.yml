@@ -23,7 +23,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo +stable run --locked --release --example mixed_table -- 6 0,2,4 1000 256 random
       - if: runner.os == 'Linux'
-        run: cargo +stable run --locked --release --example neural_arena -- train 6 10000 32 3000 model.pknn
+        run: cargo +stable run --locked --release --example neural_arena -- train 6 50000 64 10000 model.pknn
       - if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:

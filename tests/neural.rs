@@ -94,3 +94,32 @@ fn invalid_observation_and_short_stack() {
     obs.hole=None;
     assert!(Frame::from_observation(cfg,&obs,1).is_err());
 }
+
+#[test]
+fn teacher_imitation_learns_even_on_negative_terminal_reward() {
+    let f=frame();
+    let net=Network::new(77);
+    let before=net.choose(&f,&mut SimRng::new(0),true).probabilities[1];
+    let mut t=Trainer::new(net,TrainConfig{entropy:0.0,critic:0.0,..TrainConfig::default()}).unwrap();
+    for _ in 0..32 {
+        t.add_imitation_episode(&[(f.clone(),1)],-1.0).unwrap();
+        t.update().unwrap();
+    }
+    let after=t.network().choose(&f,&mut SimRng::new(0),true).probabilities[1];
+    assert!(after>before+0.1);
+    let i=f.closest_action(Action::RaiseTo(9)).unwrap();
+    assert!(matches!(f.actions()[i],Some(Action::RaiseTo(_))));
+}
+#[test]
+fn teacher_arena_demonstrations_and_action_counts() {
+    let cfg=ArenaConfig{players:6,opponent:MonteCarloConfig{trials:8,..MonteCarloConfig::default()},..ArenaConfig::default()};
+    let mut t=Trainer::new(Network::new(8),TrainConfig::default()).unwrap();
+    let mut a=Arena::new(cfg,100).unwrap();
+    let stats=arena::imitate(&mut a,&mut t,200,16).unwrap();
+    assert_eq!(stats.hands,200);
+    assert_eq!(stats.actions.iter().sum::<u64>(),stats.decisions);
+    assert!(stats.actions[1]>0);
+    let ep=a.play_teacher().unwrap();
+    assert_eq!(ep.trajectory.len(),ep.decisions);
+    assert_eq!(ep.actions.iter().sum::<u64>(),ep.decisions as u64);
+}

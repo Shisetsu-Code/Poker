@@ -162,6 +162,19 @@ impl Frame {
         x[127]=flag(cfg.rake.no_flop_no_drop);
         Ok(Self{x,actions})
     }
+    /// Quantize a teacher action to this frame's legal action abstraction.
+    /// Raise sizes use absolute chip distance, with lower index breaking ties.
+    pub fn closest_action(&self,action:Action)->Result<usize,NeuralError> {
+        if let Some(i)=self.actions.iter().position(|a|*a==Some(action)) {return Ok(i);}
+        match action {
+            Action::RaiseTo(to)=>self.actions.iter().enumerate().filter_map(|(i,a)|match a {
+                Some(Action::RaiseTo(v))=>Some((v.abs_diff(to),i)),
+                _=>None,
+            }).min().map(|(_,i)|i).ok_or(NeuralError::InvalidAction),
+            Action::AllIn=>self.actions.iter().rposition(|a|matches!(a,Some(Action::RaiseTo(_)))).ok_or(NeuralError::InvalidAction),
+            _=>Err(NeuralError::InvalidAction),
+        }
+    }
     pub fn features(&self)->&[f32;INPUTS] {&self.x}
     pub fn actions(&self)->&[Option<Action>;ACTIONS] {&self.actions}
 }
@@ -239,16 +252,16 @@ impl Network {
         if w.iter().any(|v|!v.is_finite() || v.abs()>100.0) {return Err(NeuralError::InvalidCheckpoint);}
         Ok(Self{w})
     }
-    fn gradient(&self,frame:&Frame,index:usize,reward:f32,entropy:f32,critic:f32,g:&mut [f32]) {
+    fn gradient(&self,frame:&Frame,index:usize,reward:f32,cfg:TrainConfig,imitation:bool,g:&mut [f32]) {
         let out=self.forward(frame);
-        let advantage=reward-out.v;
+        let advantage=if imitation {1.0} else {reward-out.v};
         let h=-out.p.iter().filter(|&&p|p>0.0).map(|&p|p*p.ln()).sum::<f32>();
         let mut d3=[0.0;ACTIONS+1];
         for (i,d) in d3[..ACTIONS].iter_mut().enumerate() {
             let p=out.p[i];
-            if p>0.0 {*d=advantage*(p-flag(i==index))+entropy*p*(p.ln()+h);}
+            if p>0.0 {*d=advantage*(p-flag(i==index))+cfg.entropy*p*(p.ln()+h);}
         }
-        d3[ACTIONS]=critic*(out.v-reward);
+        d3[ACTIONS]=cfg.critic*(out.v-reward);
         let mut d2=[0.0;H2];
         for (i,&d) in d3.iter().enumerate() {
             g[B3+i]+=d;
@@ -301,10 +314,19 @@ impl Trainer {
     }
     pub fn network(&self)->&Network {&self.net}
     pub fn add_episode(&mut self,trajectory:&[(Frame,usize)],reward:f32)->Result<(),NeuralError> {
+        self.accumulate(trajectory,reward,false)
+    }
+    /// Supervised warm start: minimize cross-entropy to teacher actions,
+    /// and train the value head on the actual terminal reward. This is not
+    /// on-policy RL; use add_episode for policy-gradient fine tuning.
+    pub fn add_imitation_episode(&mut self,trajectory:&[(Frame,usize)],reward:f32)->Result<(),NeuralError> {
+        self.accumulate(trajectory,reward,true)
+    }
+    fn accumulate(&mut self,trajectory:&[(Frame,usize)],reward:f32,imitation:bool)->Result<(),NeuralError> {
         if !reward.is_finite() || reward.abs()>100.0 {return Err(NeuralError::NonFinite);}
         if trajectory.iter().any(|(f,i)|f.actions.get(*i).copied().flatten().is_none()) {return Err(NeuralError::InvalidAction);}
         let count=self.count.checked_add(trajectory.len() as u64).ok_or(NeuralError::InvalidConfig)?;
-        for (f,i) in trajectory {self.net.gradient(f,*i,reward,self.cfg.entropy,self.cfg.critic,&mut self.g);}
+        for (f,i) in trajectory {self.net.gradient(f,*i,reward,self.cfg,imitation,&mut self.g);}
         self.count=count;
         Ok(())
     }

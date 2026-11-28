@@ -162,3 +162,16 @@ Use `neural::Frame::from_observation`, `Network::from_bytes` and
 `arena::Arena` and `arena::train` for custom training runs. An evaluation
 against this simplified MC opponent does not establish performance against
 humans or other policies, and no positive win rate is guaranteed.
+
+### Warm start and checkpoint selection
+
+Randomly initialized policies can learn a nearly always-fold strategy, because
+random raises are strongly punished by these opponents. By default, half
+the requested training hands use Monte Carlo teacher demonstrations and
+cross-entropy loss, with legal raise quantization. The rest use on-policy
+actor-critic fine tuning at a lower learning rate. The optional final CLI
+argument after the neural seat sets the number of imitation hands (0 restores
+pure RL). The training hand count includes both phases. A separate validation
+stream chooses the imitation or fine-tuned checkpoint, followed by an
+independent held-out evaluation. Action counts are reported to identify policy
+collapse. Teacher demonstration returns are **not** neural network returns.

@@ -1,6 +1,6 @@
 //! Fixed-stack, rotating-button training arena against independent MC policies.
 //! All chips are virtual. Training and evaluation use caller-selected seeds.
-use crate::{monte_carlo::MonteCarloConfig, neural::{Frame, Network, NeuralError, Trainer},
+use crate::{monte_carlo::{self,MonteCarloConfig}, neural::{Frame, Network, NeuralError, Trainer,ACTIONS},
     simulation::{Boundary, PlayerPolicy, Simulation, SimulationError}, Chips, Config, SimRng, MAX_SEATS};
 
 #[derive(Clone, Copy, Debug)]
@@ -32,6 +32,7 @@ pub struct Episode {
     pub decisions:usize,
     pub total_rake:Chips,
     pub trajectory:Vec<(Frame,usize)>,
+    pub actions:[u64;ACTIONS],
 }
 pub struct Arena {
     cfg:ArenaConfig, sim:Simulation, stack:Chips, rng:SimRng,
@@ -50,24 +51,39 @@ impl Arena {
         Ok(Self{cfg,sim,stack,rng:SimRng::new(rng.next_u64())})
     }
     pub fn play(&mut self,net:&Network,greedy:bool,record:bool)->Result<Episode,ArenaError> {
+        self.play_inner(Some(net),greedy,record)
+    }
+    /// Teacher demonstrations are generated from the same visible information
+    /// as the learner, with the teacher's action quantized to the legal mask.
+    pub fn play_teacher(&mut self)->Result<Episode,ArenaError> {
+        self.play_inner(None,false,true)
+    }
+    fn play_inner(&mut self,net:Option<&Network>,greedy:bool,record:bool)->Result<Episode,ArenaError> {
         if self.sim.outcome().is_some() {
             self.sim.next_hand_with_stacks(&[self.stack;MAX_SEATS][..self.cfg.players])?;
         }
         let mut trajectory=Vec::new();
         let mut decisions=0;
+        let mut actions=[0u64;ACTIONS];
         while let Boundary::ExternalTurn{seat,hand_id,revision}=self.sim.run_until_boundary()? {
             if seat!=self.cfg.hero {return Err(ArenaError::Configuration);}
             let obs=self.sim.observe(seat)?;
             let frame=Frame::from_observation(self.cfg.game,&obs,seat)?;
-            let d=net.choose(&frame,&mut self.rng,greedy);
-            self.sim.act_external(seat,hand_id,revision,d.action)?;
+            let index=if let Some(net)=net {net.choose(&frame,&mut self.rng,greedy).index}
+                else {
+                    let teacher=monte_carlo::decide(self.cfg.opponent,self.cfg.game,&obs,seat,&mut self.rng).map_err(SimulationError::from)?;
+                    frame.closest_action(teacher.action)?
+                };
+            let action=frame.actions()[index].ok_or(NeuralError::InvalidAction)?;
+            self.sim.act_external(seat,hand_id,revision,action)?;
             decisions+=1;
-            if record {trajectory.push((frame,d.index));}
+            actions[index]+=1;
+            if record {trajectory.push((frame,index));}
         }
         let o=self.sim.outcome().ok_or(ArenaError::Configuration)?;
         let delta=(i128::from(o.final_stacks[self.cfg.hero])-i128::from(self.stack)) as f64;
         Ok(Episode{net_bb:delta/self.cfg.game.big_blind as f64,reward:(delta/self.stack as f64) as f32,
-            decisions,total_rake:o.total_rake,trajectory})
+            decisions,total_rake:o.total_rake,trajectory,actions})
     }
 }
 #[derive(Clone, Copy, Debug, Default)]
@@ -75,6 +91,7 @@ pub struct Stats {
     pub hands:u64,
     pub decisions:u64,
     pub net_bb:f64,
+    pub actions:[u64;ACTIONS],
     mean:f64,
     m2:f64,
 }
@@ -86,6 +103,10 @@ impl Stats {
         let d=net_bb-self.mean;
         self.mean+=d/self.hands as f64;
         self.m2+=d*(net_bb-self.mean);
+    }
+    pub fn add_episode(&mut self,ep:&Episode) {
+        self.add(ep.net_bb,ep.decisions);
+        for (total,count) in self.actions.iter_mut().zip(ep.actions) {*total+=count;}
     }
     pub fn bb100(&self)->f64 {100.0*self.mean}
     pub fn standard_error_bb100(&self)->Option<f64> {
@@ -104,7 +125,19 @@ pub fn train(arena:&mut Arena,trainer:&mut Trainer,hands:u64,batch:u64)->Result<
     for i in 0..hands {
         let ep=arena.play(trainer.network(),false,true)?;
         trainer.add_episode(&ep.trajectory,ep.reward)?;
-        stats.add(ep.net_bb,ep.decisions);
+        stats.add_episode(&ep);
+        if (i+1)%batch==0 {trainer.update()?;}
+    }
+    trainer.update()?;
+    Ok(stats)
+}
+pub fn imitate(arena:&mut Arena,trainer:&mut Trainer,hands:u64,batch:u64)->Result<Stats,ArenaError> {
+    if hands==0||batch==0 {return Err(ArenaError::Configuration);}
+    let mut stats=Stats::default();
+    for i in 0..hands {
+        let ep=arena.play_teacher()?;
+        trainer.add_imitation_episode(&ep.trajectory,ep.reward)?;
+        stats.add_episode(&ep);
         if (i+1)%batch==0 {trainer.update()?;}
     }
     trainer.update()?;
@@ -115,7 +148,7 @@ pub fn evaluate(arena:&mut Arena,net:&Network,hands:u64,greedy:bool)->Result<Sta
     let mut stats=Stats::default();
     for _ in 0..hands {
         let ep=arena.play(net,greedy,false)?;
-        stats.add(ep.net_bb,ep.decisions);
+        stats.add_episode(&ep);
     }
     Ok(stats)
 }
@@ -129,8 +162,8 @@ pub fn compare(cfg:ArenaConfig,a:&Network,b:&Network,seed:u64,hands:u64,greedy:b
     for _ in 0..hands {
         let ea=x.play(a,greedy,false)?;
         let eb=y.play(b,greedy,false)?;
-        sa.add(ea.net_bb,ea.decisions);
-        sb.add(eb.net_bb,eb.decisions);
+        sa.add_episode(&ea);
+        sb.add_episode(&eb);
         diff.add(eb.net_bb-ea.net_bb,0);
     }
     Ok((sa,sb,diff))
