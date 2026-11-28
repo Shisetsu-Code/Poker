@@ -1,0 +1,16 @@
+[package]
+name = "poker"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Deterministic, embeddable No-Limit Texas Hold'em simulation engine"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[dependencies]
