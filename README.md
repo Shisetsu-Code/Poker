@@ -37,7 +37,7 @@ The authoritative hand owns the shuffled deck, betting state and settlement. A t
 - Pot layers account for folded money, uncalled refunds, independent winners, ties and odd chips clockwise from button's left. Showdown evaluates the best five of seven without enumerating 21 subsets; nonfolded showdown hands are exposed, folded cards stay private.
 - Optional rake (basis points, integer cap, no-flop-no-drop). Applied only to matched pots, rounded down once, then deducted main-pot first. Default no rake. Example: Rake { basis_points: 500, cap: 20, no_flop_no_drop: true }.
 - Invalid actions do not modify state. Checked initial total and chip conservation. Per-hand deterministic replay from configuration, stacks, button, deck/seed and actions.
-- Call next_hand to rotate the button and carry forward stacks; or use next_button with a new stack vector and construct a new hand to model rebuys. Moving-button convention; no dead-button tournament management.
+- Call next_hand to rotate the button and carry forward stacks; or use Hand::next_hand_with_stacks for rebuys and seat changes. The big blind advances to the next funded seat. With three or more players the small blind or button may be dead. Heads-up the button posts the small blind.
 - This is a digital cash-game rules kernel, not a complete casino service. No tournament blind schedule, antes, straddles, run-it-twice, dealer-error adjudication, seat clocks, authentication, financial settlement, persistence or real-money RNG. SplitMix64 is a reproducible simulation PRNG, **not cryptographic**; a trusted host may inject an independently generated validated permutation with Deck::from_order.
 - Rule references: [Robert's Rules of Poker](https://www.pagat.com/docs/RobsPkrRules11.pdf) (No-Limit) and [Poker TDA](https://www.pokertda.com/view-poker-tda-rules/) (reopening and odd chips); specific house rules above are explicit.
 
@@ -98,12 +98,7 @@ between hands and `next_hand` or `next_hand_with_stacks` to advance.
 
 The Monte Carlo module samples the unseen deck uniformly without replacement,
 using only the current player's hole cards and the public board. It reports
-win/tie/loss counts, fractional equity and standard error. Each candidate
-check/call/raise is evaluated using capped opponent contributions, main and
-side pots, configured rake and odd-chip distribution. The policy assumes
-all live opponents match the projected wager (up to their stack) and
-does not model fold equity, opponent-specific ranges, future betting or
-GTO. It is an interpretable reference agent, not a guarantee of profit.
+win/tie/loss counts, fractional equity and standard error. The default decision policy replays accepted actions on sampled deals, weights opponent hands by the likelihood of observed action classes, and plays each candidate through settlement using the engine. The continuation policy can fold, call and raise on later streets. It uses heuristic probabilities and a half-pot continuation raise. It models the observed action class; exact historical sizing affects the pot and price but has no separate sizing likelihood. Raw showdown equity is reported separately against uniform unknown hands. The previous all-call benchmark is available as `decide_checkdown`. Finite sampling and opponent-model mismatch affect decision quality.
 Policy RNGs are independent from the dealing RNG, so changing trial counts
 or policy choices cannot change the next shuffled deck.
 
@@ -121,8 +116,8 @@ equity function is `poker::monte_carlo::estimate_equity`.
 
 ## Neural policy and local training
 
-The CPU-only neural network is a trainable 128 → 64 → 32 multilayer perceptron
-with six masked action logits and a scalar value head (10,567 parameters).
+The CPU-only neural network is a trainable 232 → 64 → 32 multilayer perceptron
+with six masked action logits and a scalar value head (17,223 parameters).
 It receives only the player's information set (private cards, public cards,
 position, street, stacks, pot, legal actions and rake). The action abstraction
 is fold, check/call, minimum raise, half-pot raise, pot raise and maximum
@@ -175,3 +170,5 @@ pure RL). The training hand count includes both phases. A separate validation
 stream chooses the imitation or fine-tuned checkpoint, followed by an
 independent held-out evaluation. Action counts are reported to identify policy
 collapse. Teacher demonstration returns are **not** neural network returns.
+
+The neural input includes canonical private and board rank-by-suit planes. Version 2 loads version 1 checkpoints with zero weights for the new inputs. Train further or start fresh to learn blocker effects.

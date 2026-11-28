@@ -3,7 +3,7 @@
 //! Training: episodic actor-critic with a Monte Carlo return and Adam.
 use crate::{evaluate, Action, Card, Config, Observation, SimRng, Street, MAX_SEATS};
 
-pub const INPUTS: usize = 128;
+pub const INPUTS: usize = 232;
 pub const H1: usize = 64;
 pub const H2: usize = 32;
 pub const ACTIONS: usize = 6;
@@ -14,7 +14,7 @@ const B2: usize = W2 + H1 * H2;
 const W3: usize = B2 + H2;
 const B3: usize = W3 + H2 * (ACTIONS + 1);
 pub const PARAMETERS: usize = B3 + ACTIONS + 1;
-const MAGIC: &[u8;8] = b"PKNN001\0";
+const MAGIC: &[u8;8] = b"PKNN002\0";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NeuralError {
@@ -160,6 +160,21 @@ impl Frame {
         x[125]=flag(seat==s.small_blind);
         x[126]=flag(seat==s.big_blind);
         x[127]=flag(cfg.rake.no_flop_no_drop);
+        // Canonical rank masks distinguish blockers while treating every suit symmetrically.
+        let mut private=[0u16;4];
+        let mut shared=[0u16;4];
+        for c in hole {private[c.suit() as usize] |= 1 << card_rank(c);}
+        for &c in &cards[2..2+expected] {shared[c.suit() as usize] |= 1 << card_rank(c);}
+        let mut canonical=[0usize,1,2,3];
+        canonical.sort_unstable_by_key(|&s| std::cmp::Reverse((private[s],shared[s])));
+        for (slot,&suit) in canonical.iter().enumerate() {
+            for r in 0..13 {
+                x[128+slot*13+r]=flag(private[suit] & (1<<r)!=0);
+                x[180+slot*13+r]=flag(shared[suit] & (1<<r)!=0);
+            }
+        }
+        // Pocket pairs are unordered, including when suits are renamed.
+        if hole[0].rank()==hole[1].rank() && x[40]<x[41] {x.swap(40,41);}
         Ok(Self{x,actions})
     }
     /// Quantize a teacher action to this frame's legal action abstraction.
@@ -245,11 +260,21 @@ impl Network {
         b
     }
     pub fn from_bytes(b:&[u8])->Result<Self,NeuralError> {
-        if b.len()!=12+4*PARAMETERS || &b[..8]!=MAGIC || u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize!=PARAMETERS {
+        const OLD_INPUTS:usize=128;
+        const OLD_PARAMS:usize=PARAMETERS-(INPUTS-OLD_INPUTS)*H1;
+        let legacy=b.starts_with(b"PKNN001\0") && b.len()==12+4*OLD_PARAMS
+            && b[8..12]==(OLD_PARAMS as u32).to_le_bytes();
+        if !legacy && (b.len()!=12+4*PARAMETERS || &b[..8]!=MAGIC || u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize!=PARAMETERS) {
             return Err(NeuralError::InvalidCheckpoint);
         }
         let w:Vec<f32>=b[12..].chunks_exact(4).map(|c|f32::from_le_bytes(c.try_into().unwrap())).collect();
         if w.iter().any(|v|!v.is_finite() || v.abs()>100.0) {return Err(NeuralError::InvalidCheckpoint);}
+        if legacy {
+            let mut expanded=vec![0.0;PARAMETERS];
+            for i in 0..H1 {expanded[i*INPUTS..i*INPUTS+OLD_INPUTS].copy_from_slice(&w[i*OLD_INPUTS..(i+1)*OLD_INPUTS]);}
+            expanded[B1..].copy_from_slice(&w[OLD_INPUTS*H1..]);
+            return Ok(Self{w:expanded});
+        }
         Ok(Self{w})
     }
     fn gradient(&self,frame:&Frame,index:usize,reward:f32,cfg:TrainConfig,imitation:bool,g:&mut [f32]) {

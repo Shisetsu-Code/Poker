@@ -135,8 +135,7 @@ impl Simulation {
     /// Explicit between-hand stacks, for trusted virtual-chip rebuys/resets.
     pub fn next_hand_with_stacks(&mut self,stacks:&[Chips])->Result<(),SimulationError> {
         let id=self.hand_id.checked_add(1).ok_or(SimulationError::HandCounterOverflow)?;
-        let button=self.hand.next_button(stacks)?;
-        let hand=Hand::new(self.cfg,stacks,button,&mut self.deck_rng)?;
+        let hand=self.hand.next_hand_with_stacks(stacks,&mut self.deck_rng)?;
         self.hand=hand;
         self.hand_id=id;
         Ok(())

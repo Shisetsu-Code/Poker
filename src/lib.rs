@@ -3,6 +3,7 @@
 //! Trusted callers own the hand, route private observations and supply decks.
 mod cards;
 mod engine;
+mod rollout;
 pub mod monte_carlo;
 pub mod simulation;
 pub mod neural;

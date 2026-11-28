@@ -1,4 +1,4 @@
-use poker::{monte_carlo::{decide,estimate_equity,MonteCarloConfig,PolicyError},simulation::{Boundary,PlayerPolicy,Simulation,SimulationError,Step},*};
+use poker::{monte_carlo::{decide,decide_checkdown,estimate_equity,MonteCarloConfig,PolicyError},simulation::{Boundary,PlayerPolicy,Simulation,SimulationError,Step},*};
 
 fn c(rank:u8,suit:u8)->Card {Card::new(suit*13+rank-2).unwrap()}
 fn deck(prefix:&[Card])->Deck {
@@ -63,13 +63,18 @@ fn forced_nut_hand_compares_incremental_ev() {
     }
     assert_eq!(h.public_state().street,Street::River);
     h.act(1,Action::RaiseTo(10)).unwrap();
-    let d=decide(settings(50),cfg,&h.observe(0).unwrap(),0,&mut SimRng::new(2)).unwrap();
+    let d=decide_checkdown(settings(50),cfg,&h.observe(0).unwrap(),0,&mut SimRng::new(2)).unwrap();
     assert_eq!(d.equity.share,1.0);
     assert_eq!(d.call_cost,10);
     assert_eq!(d.check_call_ev,14.0);
     assert_eq!(d.raise_to,Some(28));
     assert_eq!(d.raise_ev,Some(32.0));
     assert_eq!(d.action,Action::RaiseTo(28));
+    let modeled=decide(settings(500),cfg,&h.observe(0).unwrap(),0,&mut SimRng::new(2)).unwrap();
+    assert_eq!(modeled.equity.share,1.0);
+    // Some opponents fold and some re-raise: checking down and always calling
+    // are not the response model used by the default policy.
+    assert_ne!(modeled.raise_ev,d.raise_ev);
     h.act(0,d.action).unwrap();
 }
 #[test]

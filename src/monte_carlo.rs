@@ -1,7 +1,7 @@
 //! Independent, information-set Monte Carlo policy for virtual-chip simulation.
-//! Opponents' unknown cards are uniform without replacement. The policy compares
-//! showdown EVs assuming every live opponent calls the projected wager, capped
-//! by stack; it does not estimate fold equity or future betting.
+//! The default policy samples hidden deals, conditions on public actions and plays continuations.
+//! The explicit checkdown policy retains the original all-call benchmark.
+pub use crate::rollout::decide;
 use crate::{cards::{rank, EMPTY}, Action, Card, Chips, Config, HandRank, Observation, SimRng, Street, MAX_SEATS};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,7 +55,7 @@ pub struct Equity {
     pub losses: u32,
     /// Expected fractional share of a single pot versus all live opponents.
     pub share: f64,
-    /// Estimated standard error of the Monte Carlo mean; zero for one trial.
+    /// Estimated standard error; the conservative bound 0.5 is returned for a single trial.
     pub standard_error: f64,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,7 +63,7 @@ pub struct Decision {
     pub action: Action,
     pub equity: Equity,
     /// Incremental expected chips of check/call vs folding now (sunk chips
-    /// excluded), under the all-call/no-future-betting assumption.
+    /// excluded), under the selected continuation model.
     pub check_call_ev: f64,
     pub call_cost: Chips,
     pub raise_to: Option<Chips>,
@@ -160,7 +160,7 @@ impl Accumulator {
         let mean=self.sum/n;
         let standard_error=if trials>1 {
             ((self.squares-self.sum*self.sum/n).max(0.0)/(n-1.0)/n).sqrt()
-        } else { 0.0 };
+        } else { 0.5 };
         Equity { trials, outright_wins:self.wins,ties:self.ties,losses:self.losses,share:mean,standard_error }
     }
 }
@@ -264,7 +264,7 @@ impl Projection {
 
 /// Pure information-set policy: takes only a seat observation and a separate
 /// policy RNG. Reports its model assumptions rather than pretending to be GTO.
-pub fn decide(settings:MonteCarloConfig, cfg:Config, obs:&Observation, seat:usize, rng:&mut SimRng) -> Result<Decision,PolicyError> {
+pub fn decide_checkdown(settings:MonteCarloConfig, cfg:Config, obs:&Observation, seat:usize, rng:&mut SimRng) -> Result<Decision,PolicyError> {
     settings.validate()?;
     let state=&obs.public;
     if !(2..=MAX_SEATS).contains(&state.seat_count) || seat>=state.seat_count

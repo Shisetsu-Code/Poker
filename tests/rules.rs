@@ -218,3 +218,19 @@ fn reproducible_observations_and_results() {
         assert_eq!(x.outcome(),y.outcome());
     }
 }
+
+#[test]
+fn physical_blind_obligations_follow_the_previous_big_blind() {
+    let mut h=new(&[100;4],0);
+    while let Some(i)=h.actor() {let l=h.legal_actions().unwrap();h.act(i,if l.check{Action::Check}else{Action::Call}).unwrap();}
+    for (stacks,expected) in [
+        ([100,0,100,100],(1,2,3)), ([100,100,0,100],(1,2,3)),
+        ([100,0,0,100],(0,0,3)), ([0,100,100,0],(2,2,1)),
+    ] {
+        let next=h.next_hand_with_stacks(&stacks,&mut SimRng::new(8)).unwrap();
+        let s=next.public_state();
+        assert_eq!((s.button,s.small_blind,s.big_blind),expected);
+        assert_eq!(s.seats[s.big_blind].committed,2);
+        assert_eq!(s.seats[s.small_blind].committed,u64::from(stacks[s.small_blind]>0));
+    }
+}

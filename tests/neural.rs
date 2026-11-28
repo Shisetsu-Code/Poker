@@ -123,3 +123,40 @@ fn teacher_arena_demonstrations_and_action_counts() {
     assert_eq!(ep.trajectory.len(),ep.decisions);
     assert_eq!(ep.actions.iter().sum::<u64>(),ep.decisions as u64);
 }
+
+#[test]
+fn river_blockers_are_distinct_and_suit_names_are_irrelevant(){
+    use poker::Card;
+    let cfg=Config::new(1,2);
+    let mut h=Hand::new(cfg,&[200,200],0,&mut SimRng::new(12)).unwrap();
+    while h.public_state().street!=poker::Street::River {
+        let l=h.legal_actions().unwrap();
+        h.act(h.actor().unwrap(),if l.check{Action::Check}else{Action::Call}).unwrap();
+    }
+    let i=h.actor().unwrap();
+    let mut o=h.observe(i).unwrap();
+    let c=|r:u8,s:u8|Card::new(s*13+r-2).unwrap();
+    o.hole=Some([c(9,2),c(3,1)]);
+    o.public.board=[c(14,2),c(13,2),c(12,2),c(11,2),c(2,0)].map(Some);
+    let first=Frame::from_observation(cfg,&o,i).unwrap();
+    o.public.board[3]=Some(c(11,0));o.public.board[4]=Some(c(2,2));
+    let second=Frame::from_observation(cfg,&o,i).unwrap();
+    assert_ne!(first.features(),second.features());
+    let rename=|x:Card|c(x.rank(),(x.suit()+1)%4);
+    o.hole=o.hole.map(|h|h.map(rename));
+    o.public.board=o.public.board.map(|card|card.map(rename));
+    assert_eq!(second.features(),Frame::from_observation(cfg,&o,i).unwrap().features());
+}
+#[test]
+fn legacy_weights_are_migrated_row_by_row(){
+    use poker::neural::{H1,INPUTS};
+    let net=Network::new(2);
+    let mut now=net.to_bytes();
+    let count=PARAMETERS-H1*(INPUTS-128);
+    let mut old=b"PKNN001\0".to_vec();old.extend((count as u32).to_le_bytes());
+    for row in now[12..12+4*H1*INPUTS].chunks_exact_mut(4*INPUTS){
+        old.extend(&row[..4*128]);row[4*128..].fill(0);
+    }
+    old.extend(&now[12+4*H1*INPUTS..]);
+    assert_eq!(Network::from_bytes(&old).unwrap().to_bytes(),now);
+}

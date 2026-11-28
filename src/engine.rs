@@ -76,6 +76,8 @@ pub struct Observation {
     pub public: PublicState,
     pub hole: Option<[Card; 2]>,
     pub legal: Option<LegalActions>,
+    /// Accepted public actions in chronological order, excluding forced blinds.
+    pub history: Vec<Action>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Pot {
@@ -121,6 +123,7 @@ pub struct Hand {
     bet: Chips,
     min_raise: Chips,
     revision: u64,
+    history: Vec<Action>,
     initial_total: Chips,
     outcome: Option<Outcome>,
 }
@@ -138,7 +141,15 @@ impl Hand {
         stacks.iter().try_fold(0u64, |sum, &s| sum.checked_add(s).ok_or(Error::ChipOverflow))
     }
     pub fn with_deck(cfg: Config, stacks: &[Chips], button: usize, deck: Deck) -> Result<Self, Error> {
-        let total = Self::validate(cfg, stacks, button)?;
+        Self::validate(cfg, stacks, button)?;
+        let next = |i| (1..=stacks.len()).map(|d| (i+d)%stacks.len()).find(|&j| stacks[j]>0).unwrap();
+        let sb = if stacks.iter().filter(|&&s| s>0).count()==2 {button} else {next(button)};
+        Self::start(cfg, stacks, [button,sb,next(sb)], deck)
+    }
+    pub(crate) fn start(cfg:Config, stacks:&[Chips], positions:[usize;3], deck:Deck)->Result<Self,Error> {
+        let [button,sb,bb]=positions;
+        let total = Self::validate(cfg, stacks, bb)?;
+        if button>=stacks.len() || sb>=stacks.len() || bb==sb || bb==button {return Err(Error::Button);}
         if !deck.is_fresh() { return Err(Error::DeckUsed); }
         let n = stacks.len();
         let mut h = Self {
@@ -146,13 +157,11 @@ impl Hand {
                 let stack = stacks.get(i).copied().unwrap_or(0);
                 Player { stack, live: stack > 0, dealt: stack > 0, ..Player::default() }
             }),
-            button, sb: button, bb: button, street: Street::Preflop,
+            button, sb, bb, street: Street::Preflop,
             board: [None; 5], board_len: 0, deck, actor: None,
             bet: cfg.big_blind, min_raise: cfg.big_blind, revision: 0,
-            initial_total: total, outcome: None,
+            history:Vec::new(), initial_total: total, outcome: None,
         };
-        if h.live_count() > 2 { h.sb = h.next_dealt(button); }
-        h.bb = h.next_dealt(h.sb);
         // Deal clockwise from the button's left, two separate passes.
         for card in 0..2 {
             for offset in 1..=n {
@@ -164,9 +173,6 @@ impl Hand {
         h.pay(h.bb, cfg.big_blind.min(h.p[h.bb].stack));
         h.advance(h.bb);
         Ok(h)
-    }
-    fn next_dealt(&self, after: usize) -> usize {
-        (1..=self.n).map(|d| (after+d)%self.n).find(|&i| self.p[i].dealt).expect("funded seats")
     }
     fn live_count(&self) -> usize { self.p[..self.n].iter().filter(|p| p.live).count() }
     fn active_count(&self) -> usize { self.p[..self.n].iter().filter(|p| p.live && p.stack > 0).count() }
@@ -190,6 +196,12 @@ impl Hand {
         if self.active_count() == 1 { return p.round < self.target(i); }
         p.acted_at.is_none() || p.round < self.bet
     }
+    pub(crate) fn fork_for_rollout(&self)->Self {
+        Self {cfg:self.cfg,n:self.n,p:self.p,button:self.button,sb:self.sb,bb:self.bb,street:self.street,
+            board:self.board,board_len:self.board_len,deck:self.deck.clone(),actor:self.actor,bet:self.bet,
+            min_raise:self.min_raise,revision:self.revision,initial_total:self.initial_total,
+            history:self.history.clone(),outcome:self.outcome.clone()}
+    }
     pub fn actor(&self) -> Option<usize> { self.actor }
     pub fn is_complete(&self) -> bool { self.outcome.is_some() }
     pub fn outcome(&self) -> Option<&Outcome> { self.outcome.as_ref() }
@@ -209,7 +221,7 @@ impl Hand {
     }
     pub fn observe(&self, seat: usize) -> Result<Observation, Error> {
         let p = self.p.get(seat).filter(|_| seat < self.n).ok_or(Error::Seat)?;
-        Ok(Observation { public:self.public_state(), hole:p.hole[0].zip(p.hole[1]).map(|(a,b)| [a,b]),
+        Ok(Observation { history:self.history.clone(), public:self.public_state(), hole:p.hole[0].zip(p.hole[1]).map(|(a,b)| [a,b]),
             legal: if self.actor == Some(seat) { self.legal_actions() } else { None } })
     }
     pub fn legal_actions(&self) -> Option<LegalActions> {
@@ -257,6 +269,7 @@ impl Hand {
         } else {
             self.p[seat].live = false;
         }
+        self.history.push(action);
         self.revision += 1;
         self.advance(seat);
         debug_assert!(self.check_invariants());
@@ -391,21 +404,30 @@ impl Hand {
         if self.is_complete() { return self.actor.is_none() && self.street==Street::Complete; }
         self.actor.is_some_and(|i| i<self.n && self.needs_action(i))
     }
-    /// Button for the next hand (funded seats only). On transition to HU,
-    /// advance the big blind first to avoid a repeat blind if possible.
-    pub fn next_button(&self, stacks: &[Chips]) -> Result<usize, Error> {
-        if !self.is_complete() { return Err(Error::HandInProgress); }
-        if stacks.len()!=self.n { return Err(Error::SeatCount); }
-        let count = stacks.iter().filter(|&&s| s>0).count();
-        if count<2 { return Err(Error::TooFewPlayers); }
-        let next = |after| (1..=self.n).map(|d| (after+d)%self.n).find(|&i| stacks[i]>0).expect("funded seats");
-        if count==2 { Ok(next(next(self.bb))) } else { Ok(next(self.button)) }
+    /// Next physical button marker. It may be empty under the dead-button rule.
+    pub fn next_button(&self, stacks:&[Chips])->Result<usize,Error> {
+        Ok(self.next_positions(stacks)?[0])
     }
-    /// Start another hand with the same seats and remaining stacks, with
-    /// optional rebuys supplied by the caller through Hand::new instead.
-    pub fn next_hand(&self, rng: &mut SimRng) -> Result<Self, Error> {
-        let out = self.outcome().ok_or(Error::HandInProgress)?;
-        let stacks = &out.final_stacks[..self.n];
-        Self::new(self.cfg, stacks, self.next_button(stacks)?, rng)
+    fn next_positions(&self, stacks:&[Chips])->Result<[usize;3],Error> {
+        if !self.is_complete() {return Err(Error::HandInProgress);}
+        if stacks.len()!=self.n {return Err(Error::SeatCount);}
+        let count=stacks.iter().filter(|&&s|s>0).count();
+        if count<2 {return Err(Error::TooFewPlayers);}
+        let next=|after| (1..=self.n).map(|d|(after+d)%self.n).find(|&i| stacks[i]>0).unwrap();
+        let bb=next(self.bb);
+        if count==2 {let button=next(bb); return Ok([button,button,bb]);}
+        let sb=self.bb;
+        let button=(1..self.n).map(|d|(sb+self.n-d)%self.n)
+            .find(|&i| i!=bb && (stacks[i]>0 || i==self.sb)).unwrap();
+        Ok([button,sb,bb])
+    }
+    pub fn next_hand_with_stacks(&self, stacks:&[Chips], rng:&mut SimRng)->Result<Self,Error> {
+        let positions=self.next_positions(stacks)?;
+        Self::validate(self.cfg,stacks,positions[2])?;
+        Self::start(self.cfg,stacks,positions,Deck::shuffled(rng))
+    }
+    pub fn next_hand(&self, rng:&mut SimRng)->Result<Self,Error> {
+        let out=self.outcome().ok_or(Error::HandInProgress)?;
+        self.next_hand_with_stacks(&out.final_stacks[..self.n],rng)
     }
 }
