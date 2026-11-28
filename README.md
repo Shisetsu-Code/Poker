@@ -46,10 +46,10 @@ The authoritative hand owns the shuffled deck, betting state and settlement. A t
 ```sh
 cargo test --locked --release --all-targets
 cargo test --locked --test rules
-cargo clippy --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
 cargo run --locked --release --example throughput -- 100000
 ```
 
-CI runs Linux and Windows. Tests cover all 2,598,960 five-card combinations against known category counts, 50,000 seven-card differential evaluations, 100,000 randomized complete hands (2–6 seats), and deterministic edge cases. The throughput example measures complete check/call-only hands, not solver compute. Benchmarks are machine-dependent.
+CI runs Linux and Windows. Tests cover all 2,598,960 five-card combinations against known category counts, 50,000 seven-card subset comparisons, 100,000 independent seven-card oracle comparisons (2.1 million five-card comparisons), 1,000,000 randomized complete hands (2–6 seats), and deterministic edge cases. The throughput example measures complete check/call-only hands, not solver compute. Benchmarks are machine-dependent.
 
 No claim of bug-free or production certification is made; use test results, further differential testing and independent audits before relying on the engine.

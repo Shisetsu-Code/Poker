@@ -218,7 +218,7 @@ impl Hand {
         let target = self.target(i);
         let due = target.saturating_sub(p.round);
         let max_to = p.round + p.stack;
-        let reopened = p.acted_at.map_or(true, |last| self.bet.saturating_sub(last) >= self.min_raise);
+        let reopened = p.acted_at.is_none_or(|last| self.bet.saturating_sub(last) >= self.min_raise);
         let raise = if self.active_count() >= 2 && reopened && max_to > self.bet {
             // If the full minimum cannot be reached, the only raise is all-in.
             Some(RaiseRange { min_to: self.bet.saturating_add(self.min_raise).min(max_to), max_to })
@@ -323,8 +323,8 @@ impl Hand {
         for level in levels {
             if level <= prev { continue; }
             let mut contributors = 0u8;
-            for i in 0..self.n {
-                if self.p[i].total >= level { contributors |= 1 << i; }
+            for (i, player) in self.p[..self.n].iter().enumerate() {
+                if player.total >= level { contributors |= 1 << i; }
             }
             let count = contributors.count_ones();
             let amount = (level-prev)*Chips::from(count);
