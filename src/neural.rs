@@ -337,6 +337,7 @@ impl Trainer {
         }
         Ok(Self{net,cfg,m:vec![0.0;PARAMETERS],v:vec![0.0;PARAMETERS],g:vec![0.0;PARAMETERS],count:0,steps:0})
     }
+    pub fn gradient_sum(&self)->&[f32] {&self.g}
     pub fn network(&self)->&Network {&self.net}
     pub fn add_episode(&mut self,trajectory:&[(Frame,usize)],reward:f32)->Result<(),NeuralError> {
         self.accumulate(trajectory,reward,false)

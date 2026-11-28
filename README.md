@@ -172,3 +172,26 @@ independent held-out evaluation. Action counts are reported to identify policy
 collapse. Teacher demonstration returns are **not** neural network returns.
 
 The neural input includes canonical private and board rank-by-suit planes. Version 2 loads version 1 checkpoints with zero weights for the new inputs. Train further or start fresh to learn blocker effects.
+
+## Local OpenCL training
+
+On Windows with an OpenCL GPU driver, Rust, Python, NumPy and PyOpenCL installed,
+run from the repository directory:
+
+```powershell
+python gpu/train.py runs/rx6800xt --gpu gfx1030
+python gpu/train.py runs/rx6800xt --gpu gfx1030 --resume --target-hands 100000
+```
+
+Rust simulates six-seat tables using four independent workers and 24 Monte Carlo
+trials per decision by default. OpenCL computes the network forward pass and
+actor/critic gradients in batches. The CPU applies gradient clipping and Adam.
+The first nonempty batch of each phase is checked against the Rust gradients.
+The initial schedule is 3,072 teacher hands followed by 3,072 actor-critic
+hands. Extending the cumulative target adds RL hands and keeps Adam state.
+The default game uses 100 BB stacks and zero rake.
+Each completed batch saves training.npz for resumption and model.pknn for Rust
+inference. teacher.pknn holds the imitation checkpoint. Resume with the original
+training options and seed. If interrupted, repeat the resume command. The
+trainer builds the local Rust executable with Cargo offline. Network access
+is unnecessary once the driver and Python dependencies are installed.
