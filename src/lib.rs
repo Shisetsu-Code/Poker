@@ -5,6 +5,7 @@ mod cards;
 mod engine;
 pub mod monte_carlo;
 pub mod simulation;
+pub mod neural;
 pub use cards::{evaluate, Card, Deck, HandRank, SimRng};
 pub use engine::*;
 
