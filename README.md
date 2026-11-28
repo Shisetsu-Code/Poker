@@ -118,3 +118,47 @@ The example resets all stacks to 100 BB before each hand and rotates the
 button; it uses virtual chips only and reports observed net BB/100 by seat.
 Replace `random` with `checkcall` for a passive baseline. The standalone
 equity function is `poker::monte_carlo::estimate_equity`.
+
+## Neural policy and local training
+
+The CPU-only neural network is a trainable 128 → 64 → 32 multilayer perceptron
+with six masked action logits and a scalar value head (10,567 parameters).
+It receives only the player's information set (private cards, public cards,
+position, street, stacks, pot, legal actions and rake). The action abstraction
+is fold, check/call, minimum raise, half-pot raise, pot raise and maximum
+raise; duplicates are masked. It does not call Monte Carlo during inference.
+No GPU, external library or unsafe code is required.
+
+The actor-critic trainer uses the realized terminal net result of each hand
+(normalized by starting stack), a learned value baseline, entropy regularization,
+gradient clipping and Adam. A fixed-weight policy generates each minibatch
+of complete hands. The arena resets stacks to 100 BB and rotates the button
+with one configurable neural seat and the remaining 1–5 seats using
+Monte Carlo. Training samples actions, evaluation is frozen and greedy.
+Different seed domains are used for training, held-out paired evaluation,
+and separate evaluation. This is a research baseline, not GTO; it has no
+full action history, opponent-range modeling or arbitrary continuous bet size.
+
+Train and save an inference checkpoint:
+
+```sh
+cargo run --locked --release --example neural_arena -- train 6 20000 64 5000 model.pknn
+```
+
+Arguments: mode, players, hands, opponent trials/decision, held-out hands
+(0 disables), checkpoint file, optional rake basis points (default 0, capped
+at 5 BB with no-flop-no-drop), seed (default 123), neural seat (default 0).
+The command reports training performance, held-out performance of the initial
+and trained networks on the same deals, and the paired improvement with an
+approximate 95% confidence interval. Checkpoints store weights only; no
+optimizer state. Run independent frozen evaluation:
+
+```sh
+cargo run --locked --release --example neural_arena -- eval 6 10000 128 0 model.pknn 500 777 0
+```
+
+Use `neural::Frame::from_observation`, `Network::from_bytes` and
+`Network::choose` to control a simulation's External seat directly. Use
+`arena::Arena` and `arena::train` for custom training runs. An evaluation
+against this simplified MC opponent does not establish performance against
+humans or other policies, and no positive win rate is guaranteed.
