@@ -160,3 +160,23 @@ fn legacy_weights_are_migrated_row_by_row(){
     old.extend(&now[12+4*H1*INPUTS..]);
     assert_eq!(Network::from_bytes(&old).unwrap().to_bytes(),now);
 }
+#[test]
+fn call_review_only_vetoes_qualifying_calls(){
+    let prefer=|index:usize|{
+        let mut b=Network::new(9).to_bytes();
+        b[12..].fill(0);
+        let offset=b.len()-28+4*index;
+        b[offset..offset+4].copy_from_slice(&1.0f32.to_le_bytes());
+        Network::from_bytes(&b).unwrap()
+    };
+    let passive=prefer(1);let fold=prefer(0);let raise=prefer(2);
+    let cfg=Config::new(1,2);
+    let mut h=Hand::new(cfg,&[200;2],0,&mut SimRng::new(42)).unwrap();
+    h.act(0,Action::RaiseTo(42)).unwrap();
+    let o=h.observe(1).unwrap();
+    assert_eq!(passive.action_with_call_review(&fold,cfg,&o,1,20).unwrap(),Action::Fold);
+    assert_eq!(passive.action_with_call_review(&fold,cfg,&o,1,21).unwrap(),Action::Call);
+    assert_eq!(passive.action_with_call_review(&raise,cfg,&o,1,20).unwrap(),Action::Call);
+    assert!(matches!(raise.action_with_call_review(&fold,cfg,&o,1,20).unwrap(),Action::RaiseTo(_)));
+    assert!(passive.action_with_call_review(&fold,cfg,&o,1,0).is_err());
+}

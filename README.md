@@ -242,3 +242,13 @@ In Rust, use `Arena::with_wallets(config, seed, initial_chips)` with
 Read `balances()` after each hand. Rewards use the fixed nominal buy-in as
 their denominator even with a short opening stack. The fixed-stack GPU
 trainer uses independent hands and is a separate experimental mode.
+
+### Optional review of expensive calls
+
+For frozen greedy inference, call
+`primary.action_with_call_review(&reviewer, game_config, &observation, seat, 20)?`.
+The threshold is the incremental call cost in big blinds, capped by the stack.
+The primary network makes the decision; a qualifying call becomes a fold only
+when the reviewer chooses fold from the same observation. Checks, folds and
+raises pass through. Use a separately validated reviewer checkpoint and
+measure bankroll risk and pot-size contributions for the intended opponent pool.

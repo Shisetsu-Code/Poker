@@ -250,6 +250,24 @@ impl Network {
         }
         NeuralDecision{action:f.actions[index].expect("masked action"),index,probabilities:out.p,value:out.v}
     }
+    /// Greedy policy with an optional second opinion on expensive calls.
+    /// Both networks see the same acting seat's private and public information.
+    /// The reviewer may veto a call by folding; all other primary actions stand.
+    pub fn action_with_call_review(&self, reviewer:&Network, cfg:Config, obs:&Observation,
+                                   seat:usize, threshold_bb:u64)->Result<Action,NeuralError>{
+        if threshold_bb==0 {return Err(NeuralError::InvalidConfig);}
+        let f=Frame::from_observation(cfg,obs,seat)?;
+        let mut rng=SimRng::new(0); // Greedy inference consumes no randomness.
+        let primary=self.choose(&f,&mut rng,true).action;
+        if primary==Action::Call {
+            let cost=obs.legal.and_then(|l|l.call).ok_or(NeuralError::InvalidObservation)?;
+            let threshold=u128::from(threshold_bb)*u128::from(cfg.big_blind);
+            if u128::from(cost)>=threshold && reviewer.choose(&f,&mut rng,true).action==Action::Fold {
+                return Ok(Action::Fold);
+            }
+        }
+        Ok(primary)
+    }
     /// Stable little-endian inference checkpoint; optimizer state intentionally
     /// not stored. Exact size, magic, dimensions and finite weights checked.
     pub fn to_bytes(&self)->Vec<u8> {
