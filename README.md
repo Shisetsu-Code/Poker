@@ -195,3 +195,24 @@ inference. teacher.pknn holds the imitation checkpoint. Resume with the original
 training options and seed. If interrupted, repeat the resume command. The
 trainer builds the local Rust executable with Cargo offline. Network access
 is unnecessary once the driver and Python dependencies are installed.
+
+### OpenCL Monte Carlo continuations
+
+Add `--mc gpu` to the local trainer to batch independent tables and run one
+OpenCL work item per sampled deal. The device replays public betting history,
+weights opponent ranges, plays the passive and raise branches to settlement,
+and scores seven-card hands and side pots. Rust drives the actual table and
+validates every selected action. This backend is specific to the trainer's
+2–6 funded seats, 100 BB stacks, 1/2 blinds and zero rake. It requires OpenCL
+double precision. The default CPU backend remains available with `--mc cpu`.
+
+```powershell
+python gpu/train.py runs/rx6800xt --gpu gfx1030 --mc gpu --resume --target-hands 100000
+```
+
+The first batch of each phase checks both candidate EVs against Rust for every
+Monte Carlo decision using identical independent trial seeds. Validation time
+is included in the first batch log. Resume preserves weights and Adam state;
+the backend can be switched, while the trial count stays fixed for an existing
+run. The GPU table scheduler uses its own deal order and independent trial
+streams, so switching backends can change the training trajectory.

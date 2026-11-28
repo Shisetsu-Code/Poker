@@ -1,4 +1,6 @@
 //! Emit complete trajectories from independent local arenas for a frozen policy.
+#[path = "gpu_batch/waves.rs"]
+mod waves;
 use poker::arena::{Arena, ArenaConfig};
 use poker::monte_carlo::MonteCarloConfig;
 use poker::neural::{Network, TrainConfig, Trainer, INPUTS};
@@ -17,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         output.write_all(&Network::new(args[1].parse()?).to_bytes())?;
         return Ok(());
     }
-    if args.len() != 8 {
+    if args.len() != 8 && !(args.len() == 9 && matches!(args[8].as_str(), "gpu" | "wave-cpu")) {
         return Err("expected phase model hands trials workers seed players verify".into());
     }
     let imitation = match args[0].as_str() {
@@ -44,35 +46,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         ..Default::default()
     };
-    let groups = thread::scope(|scope| {
-        let mut jobs = Vec::new();
-        for i in 0..workers {
-            let seed = rng.next_u64();
-            let count = hands / workers + usize::from(i < hands % workers);
-            let net = &net;
-            jobs.push(scope.spawn(move || {
-                let mut arena = Arena::new(
-                    ArenaConfig {
-                        hero: (seed % players.max(1) as u64) as usize,
-                        ..cfg
-                    },
-                    seed,
-                )?;
-                (0..count)
-                    .map(|_| {
-                        if imitation {
-                            arena.play_teacher()
-                        } else {
-                            arena.play(net, false, true)
-                        }
-                    })
-                    .collect::<Result<Vec<_>, poker::arena::ArenaError>>()
-            }));
-        }
-        jobs.into_iter()
-            .map(|j| j.join().expect("arena worker"))
-            .collect::<Result<Vec<_>, _>>()
-    })?;
+    let groups = if args.len() == 9 {
+        vec![waves::play(&args, &net, imitation, &mut output)?]
+    } else {
+        thread::scope(|scope| {
+            let mut jobs = Vec::new();
+            for i in 0..workers {
+                let seed = rng.next_u64();
+                let count = hands / workers + usize::from(i < hands % workers);
+                let net = &net;
+                jobs.push(scope.spawn(move || {
+                    let mut arena = Arena::new(
+                        ArenaConfig {
+                            hero: (seed % players.max(1) as u64) as usize,
+                            ..cfg
+                        },
+                        seed,
+                    )?;
+                    (0..count)
+                        .map(|_| {
+                            if imitation {
+                                arena.play_teacher()
+                            } else {
+                                arena.play(net, false, true)
+                            }
+                        })
+                        .collect::<Result<Vec<_>, poker::arena::ArenaError>>()
+                }));
+            }
+            jobs.into_iter()
+                .map(|j| j.join().expect("arena worker"))
+                .collect::<Result<Vec<_>, _>>()
+        })?
+    };
     let rows = groups
         .iter()
         .flatten()

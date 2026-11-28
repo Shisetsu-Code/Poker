@@ -1,7 +1,7 @@
 //! Independent, information-set Monte Carlo policy for virtual-chip simulation.
 //! The default policy samples hidden deals, conditions on public actions and plays continuations.
 //! The explicit checkdown policy retains the original all-call benchmark.
-pub use crate::rollout::decide;
+pub use crate::rollout::{decide, decide_parallel};
 use crate::{cards::{rank, EMPTY}, Action, Card, Chips, Config, HandRank, Observation, SimRng, Street, MAX_SEATS};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

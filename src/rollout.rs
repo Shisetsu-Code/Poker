@@ -231,6 +231,26 @@ pub fn decide(
     hero: usize,
     rng: &mut SimRng,
 ) -> Result<Decision, PolicyError> {
+    decide_impl(settings, cfg, obs, hero, rng, false)
+}
+/// Rust reference for accelerator batches, with an independent RNG stream per trial.
+pub fn decide_parallel(
+    settings: MonteCarloConfig,
+    cfg: Config,
+    obs: &Observation,
+    hero: usize,
+    rng: &mut SimRng,
+) -> Result<Decision, PolicyError> {
+    decide_impl(settings, cfg, obs, hero, rng, true)
+}
+fn decide_impl(
+    settings: MonteCarloConfig,
+    cfg: Config,
+    obs: &Observation,
+    hero: usize,
+    rng: &mut SimRng,
+    independent: bool,
+) -> Result<Decision, PolicyError> {
     settings.validate()?;
     let deal = Deal::new(obs, hero)?;
     let l = obs.legal.ok_or(INVALID)?;
@@ -256,6 +276,13 @@ pub fn decide(
     let (mut weight, mut base, mut raised) = (0.0, 0.0, 0.0);
     let (mut wins, mut ties, mut mean, mut m2) = (0, 0, 0.0, 0.0);
     for k in 1..=settings.trials {
+        let mut trial_rng;
+        let rng = if independent {
+            trial_rng = SimRng::new(rng.next_u64());
+            &mut trial_rng
+        } else {
+            &mut *rng
+        };
         let cards = deal.draw(rng);
         let mut h = Hand::start(
             cfg,

@@ -77,6 +77,7 @@ def main():
         ap.add_argument("--"+name, type=int, default=default)
     ap.add_argument("--gpu", default="")
     ap.add_argument("--target-hands", type=int, help="Extend the RL phase to this cumulative hand count")
+    ap.add_argument("--mc", choices=["cpu","gpu"], default="cpu", help="Monte Carlo continuation backend")
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
     if min(args.hands,args.trials,args.workers,args.batch)<1 or not 2<=args.players<=6 or not 0<=args.seed<2**64:
@@ -128,6 +129,10 @@ def run(args,directory,state,config):
         atomic_write(state,data.getvalue())
     atomic_write(model,checkpoint(w))
     accel=Accelerator(args.gpu)
+    mc=None
+    if args.mc=="gpu":
+        from montecarlo import MonteCarlo
+        mc=MonteCarlo(accel.context,accel.queue)
     checked=set()
     while done<target:
         imitation=done<half
@@ -136,9 +141,11 @@ def run(args,directory,state,config):
         seed=(args.seed+0x9e3779b97f4a7c15*(done+1))%(2**64)
         verify=phase not in checked
         t=time.perf_counter()
-        raw=subprocess.check_output([exe,phase,model,str(hands),str(args.trials),str(args.workers),
-                                     str(seed),str(args.players),str(verify).lower()])
+        command=[exe,phase,model,str(hands),str(args.trials),str(args.workers),
+                                     str(seed),str(args.players),str(verify).lower()]
+        raw=mc.batch(command,args.trials) if mc else subprocess.check_output(command)
         simulation=time.perf_counter()-t
+        if mc: print(f"OpenCL MC decisions={mc.decisions} trials={mc.samples}",flush=True)
         n,inputs=struct.unpack_from("<II",raw)
         end=8+4*n*(inputs+2)
         if inputs!=INPUTS or len(raw)!=end+(4*PARAMETERS if verify else 0): raise ValueError("Invalid Rust batch")
