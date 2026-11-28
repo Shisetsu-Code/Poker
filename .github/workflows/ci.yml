@@ -1,0 +1,22 @@
+name: Rust verification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo +stable test --locked --release --all-targets
+      - run: cargo +stable test --locked --test rules
+      - run: cargo +stable clippy --locked --all-targets
+      - if: runner.os == 'Linux'
+        run: cargo +stable run --locked --release --example throughput -- 100000

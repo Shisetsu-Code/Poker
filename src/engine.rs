@@ -340,7 +340,13 @@ impl Hand {
                 .map(|i| out.ranks[i]).max().expect("eligible player");
             let winners = (0..self.n).filter(|&i| eligible & (1<<i) != 0 && out.ranks[i] == best)
                 .fold(0u8, |m,i| m | (1<<i));
-            out.pots.push(Pot { gross:amount, rake:0, eligible, winners });
+            // Dead-money levels do not create independent side pots. Merge equal
+            // eligibility so a tied hand receives exactly one odd-chip allocation.
+            if let Some(last) = out.pots.last_mut().filter(|p| p.eligible == eligible) {
+                last.gross += amount;
+            } else {
+                out.pots.push(Pot { gross:amount, rake:0, eligible, winners });
+            }
         }
         let gross: Chips = out.pots.iter().map(|p| p.gross).sum();
         let mut rake = if self.cfg.rake.no_flop_no_drop && self.board_len == 0 { 0 } else {
