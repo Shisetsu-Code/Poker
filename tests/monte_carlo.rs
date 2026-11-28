@@ -115,15 +115,10 @@ fn seat_selection_and_external_turns_are_enforced() {
     let Step::Acted{seat,decision,..}=sim.step().unwrap() else {panic!("MC must act");};
     assert_eq!(seat,1);
     assert_eq!(decision.unwrap().equity.trials,16);
-    loop {
-        match sim.run_until_boundary().unwrap() {
-            Boundary::Complete=>break,
-            Boundary::ExternalTurn{seat,hand_id,revision}=>{
-                assert_eq!(seat,0);
-                let l=sim.observe(seat).unwrap().legal.unwrap();
-                sim.act_external(seat,hand_id,revision,if l.check{Action::Check}else{Action::Call}).unwrap();
-            }
-        }
+    while let Boundary::ExternalTurn {seat,hand_id,revision}=sim.run_until_boundary().unwrap() {
+        assert_eq!(seat,0);
+        let l=sim.observe(seat).unwrap().legal.unwrap();
+        sim.act_external(seat,hand_id,revision,if l.check{Action::Check}else{Action::Call}).unwrap();
     }
     sim.set_policy(0,mc).unwrap();
     sim.set_policy(1,PlayerPolicy::CheckCall).unwrap();

@@ -296,7 +296,7 @@ pub fn decide(settings:MonteCarloConfig, cfg:Config, obs:&Observation, seat:usiz
     let mut board=[EMPTY;5];
     for (i,c) in state.board.iter().enumerate() {
         match (i<board_len,c) {
-            (true,Some(card))=>board[i]=*card,
+            (true,Some(card))=>board[i] = *card,
             (false,None)=>{},
             _=>return Err(PolicyError::InvalidObservation),
         }

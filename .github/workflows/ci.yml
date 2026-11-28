@@ -20,3 +20,5 @@ jobs:
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - if: runner.os == 'Linux'
         run: cargo +stable run --locked --release --example throughput -- 100000
+      - if: runner.os == 'Linux'
+        run: cargo +stable run --locked --release --example mixed_table -- 6 0,2,4 1000 256 random
