@@ -216,3 +216,29 @@ is included in the first batch log. Resume preserves weights and Adam state;
 the backend can be switched, while the trial count stays fixed for an existing
 run. The GPU table scheduler uses its own deal order and independent trial
 streams, so switching backends can change the training trajectory.
+
+## Finite bankroll sessions
+
+Run a frozen network against Monte Carlo with a separate wallet per seat:
+
+```sh
+cargo run --release --offline --example wallet_session -- model.pknn 500,500,500,500,500,500 1000 20 wallets.csv 100 24 1001 0
+```
+
+The positional arguments specify the checkpoint, initial capital per seat in BB,
+hand limit per session, independent sessions, new CSV path, maximum entry in BB,
+MC trials per decision, seed and rake in basis points. Seat 0 is the network.
+Each new session is a separately funded replicate. Each hand escrows the lesser
+of the seat's remaining capital and its fixed entry cap. Uncommitted reserves
+carry forward and all table chips are settled back into the wallets. Zero
+balances leave play. The session ends when the hero goes broke, all opponents
+go broke or the horizon is reached. The CLI counts all sessions and computes
+BB/100 from net chips and actual hands played. The CSV records all six or fewer
+balances at each hand boundary, cash-game rake, drawdown and termination reason.
+BB equals two integer chips in the CLI. The file must be new.
+
+In Rust, use `Arena::with_wallets(config, seed, initial_chips)` with
+`play`, `play_teacher`, `arena::train`, `arena::imitate` or `arena::evaluate`.
+Read `balances()` after each hand. Rewards use the fixed nominal buy-in as
+their denominator even with a short opening stack. The fixed-stack GPU
+trainer uses independent hands and is a separate experimental mode.

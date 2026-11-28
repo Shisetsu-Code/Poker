@@ -18,7 +18,7 @@ impl Default for ArenaConfig {
 }
 #[derive(Clone, Copy, Debug)]
 pub enum ArenaError {
-    Configuration, Engine(SimulationError), Neural(NeuralError),
+    SessionComplete, Configuration, Engine(SimulationError), Neural(NeuralError),
 }
 impl From<SimulationError> for ArenaError {fn from(e:SimulationError)->Self{Self::Engine(e)}}
 impl From<NeuralError> for ArenaError {fn from(e:NeuralError)->Self{Self::Neural(e)}}
@@ -36,9 +36,31 @@ pub struct Episode {
 }
 pub struct Arena {
     cfg:ArenaConfig, sim:Simulation, stack:Chips, rng:SimRng,
+    balances:Option<[Chips;MAX_SEATS]>, opening:[Chips;MAX_SEATS], settled:bool,
 }
 impl Arena {
     pub fn new(cfg:ArenaConfig, seed:u64)->Result<Self,ArenaError> {
+        Self::initialize(cfg,seed,None)
+    }
+    /// Finite total capital in chips per seat. Between hands, funds above the
+    /// fixed entry cap stay in reserve; a short wallet can fund a partial entry.
+    pub fn with_wallets(cfg:ArenaConfig,seed:u64,funds:&[Chips])->Result<Self,ArenaError>{
+        if funds.len()!=cfg.players || funds.len()>MAX_SEATS ||
+            funds.iter().try_fold(0u64,|n,&v|n.checked_add(v)).is_none() {
+            return Err(ArenaError::Configuration);
+        }
+        let mut balances=[0;MAX_SEATS];
+        balances[..funds.len()].copy_from_slice(funds);
+        Self::initialize(cfg,seed,Some(balances))
+    }
+    /// Total owned at the last completed hand boundary (including reserved funds).
+    pub fn balances(&self)->Option<&[Chips]> {
+        self.balances.as_ref().map(|b|&b[..self.cfg.players])
+    }
+    pub fn session_complete(&self)->bool{
+        self.balances().is_some_and(|b| b[self.cfg.hero]==0 || b.iter().filter(|&&x|x>0).count()<2)
+    }
+    fn initialize(cfg:ArenaConfig, seed:u64, balances:Option<[Chips;MAX_SEATS]>)->Result<Self,ArenaError>{
         if !(2..=MAX_SEATS).contains(&cfg.players) || cfg.hero>=cfg.players
             || !(2..=1000).contains(&cfg.stack_bb) || cfg.game.big_blind==0 {
             return Err(ArenaError::Configuration);
@@ -47,8 +69,13 @@ impl Arena {
         let mut rng=SimRng::new(seed);
         let mut policies=[PlayerPolicy::MonteCarlo(cfg.opponent);MAX_SEATS];
         policies[cfg.hero]=PlayerPolicy::External;
-        let sim=Simulation::new(cfg.game,&[stack;MAX_SEATS][..cfg.players],0,&policies[..cfg.players],rng.next_u64(),rng.next_u64())?;
-        Ok(Self{cfg,sim,stack,rng:SimRng::new(rng.next_u64())})
+        let opening=balances.map_or([stack;MAX_SEATS],|b|b.map(|x|x.min(stack)));
+        if opening[cfg.hero]==0 || opening[..cfg.players].iter().filter(|&&v|v>0).count()<2{
+            return Err(ArenaError::Configuration);
+        }
+        let button=opening.iter().position(|&x|x>0).unwrap();
+        let sim=Simulation::new(cfg.game,&opening[..cfg.players],button,&policies[..cfg.players],rng.next_u64(),rng.next_u64())?;
+        Ok(Self{cfg,sim,stack,balances,opening,settled:false,rng:SimRng::new(rng.next_u64())})
     }
     pub fn play(&mut self,net:&Network,greedy:bool,record:bool)->Result<Episode,ArenaError> {
         self.play_inner(Some(net),greedy,record)
@@ -59,8 +86,12 @@ impl Arena {
         self.play_inner(None,false,true)
     }
     fn play_inner(&mut self,net:Option<&Network>,greedy:bool,record:bool)->Result<Episode,ArenaError> {
-        if self.sim.outcome().is_some() {
-            self.sim.next_hand_with_stacks(&[self.stack;MAX_SEATS][..self.cfg.players])?;
+        if self.session_complete(){return Err(ArenaError::SessionComplete);}
+        if self.settled {
+            let opening=self.balances.map_or([self.stack;MAX_SEATS],|b|b.map(|x|x.min(self.stack)));
+            self.sim.next_hand_with_stacks(&opening[..self.cfg.players])?;
+            self.opening=opening;
+            self.settled=false;
         }
         let mut trajectory=Vec::new();
         let mut decisions=0;
@@ -81,7 +112,13 @@ impl Arena {
             if record {trajectory.push((frame,index));}
         }
         let o=self.sim.outcome().ok_or(ArenaError::Configuration)?;
-        let delta=(i128::from(o.final_stacks[self.cfg.hero])-i128::from(self.stack)) as f64;
+        let delta=(i128::from(o.final_stacks[self.cfg.hero])-i128::from(self.opening[self.cfg.hero])) as f64;
+        if let Some(balances)=&mut self.balances {
+            for (i,b) in balances[..self.cfg.players].iter_mut().enumerate() {
+                *b=(*b-self.opening[i])+o.final_stacks[i];
+            }
+        }
+        self.settled=true;
         Ok(Episode{net_bb:delta/self.cfg.game.big_blind as f64,reward:(delta/self.stack as f64) as f32,
             decisions,total_rake:o.total_rake,trajectory,actions})
     }
@@ -123,6 +160,7 @@ pub fn train(arena:&mut Arena,trainer:&mut Trainer,hands:u64,batch:u64)->Result<
     if hands==0||batch==0 {return Err(ArenaError::Configuration);}
     let mut stats=Stats::default();
     for i in 0..hands {
+        if arena.session_complete(){break;}
         let ep=arena.play(trainer.network(),false,true)?;
         trainer.add_episode(&ep.trajectory,ep.reward)?;
         stats.add_episode(&ep);
@@ -135,6 +173,7 @@ pub fn imitate(arena:&mut Arena,trainer:&mut Trainer,hands:u64,batch:u64)->Resul
     if hands==0||batch==0 {return Err(ArenaError::Configuration);}
     let mut stats=Stats::default();
     for i in 0..hands {
+        if arena.session_complete(){break;}
         let ep=arena.play_teacher()?;
         trainer.add_imitation_episode(&ep.trajectory,ep.reward)?;
         stats.add_episode(&ep);
@@ -147,6 +186,7 @@ pub fn evaluate(arena:&mut Arena,net:&Network,hands:u64,greedy:bool)->Result<Sta
     if hands==0 {return Err(ArenaError::Configuration);}
     let mut stats=Stats::default();
     for _ in 0..hands {
+        if arena.session_complete(){break;}
         let ep=arena.play(net,greedy,false)?;
         stats.add_episode(&ep);
     }
